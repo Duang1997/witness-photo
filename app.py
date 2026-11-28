@@ -6,7 +6,11 @@ import streamlit as st
 
 from pptx_builder import build_pptx, prepare_image, thai_date
 
-TEMPLATE = Path(__file__).parent / "template_b.pptx"
+HERE = Path(__file__).parent
+# ใช้ template_b.pptx ถ้ามี ไม่งั้นใช้ไฟล์ .pptx ไฟล์แรกที่อยู่โฟลเดอร์เดียวกับ app.py
+TEMPLATE = HERE / "template_b.pptx"
+if not TEMPLATE.exists():
+    TEMPLATE = next(iter(sorted(HERE.glob("*.pptx"))), TEMPLATE)
 MAX_LINES = 6  # ช่องอธิบายในแบบฟอร์มจุได้ประมาณ 6 บรรทัด
 
 st.set_page_config(page_title="ภาพประกอบคำให้การ", page_icon="📷", layout="centered")
