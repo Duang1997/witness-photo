@@ -37,6 +37,7 @@ def html_iframe(code: str):
 
 
 photo_picker = components.declare_component("photo_picker", path=str(HERE / "picker"))
+page_sorter = components.declare_component("page_sorter", path=str(HERE / "sorter"))
 
 st.set_page_config(page_title="ภาพประกอบคำให้การ", page_icon="📷", layout="centered")
 st.markdown("""
@@ -116,6 +117,15 @@ def oriented(jpeg: bytes, rot: int, flip: bool):
     out = BytesIO()
     im.save(out, "JPEG", quality=90)
     return out.getvalue(), im.width, im.height
+
+
+@st.cache_data(show_spinner=False, max_entries=500)
+def thumb_b64(jpeg: bytes) -> str:
+    im = Image.open(BytesIO(jpeg))
+    im.thumbnail((160, 160))
+    out = BytesIO()
+    im.convert("RGB").save(out, "JPEG", quality=70)
+    return base64.b64encode(out.getvalue()).decode()
 
 
 def view(p: dict) -> dict:
@@ -225,6 +235,18 @@ if pages:
     h1.subheader(f"หน้าในไฟล์ ({len(pages)} หน้า)")
     h2.button("เรียงตามเวลาถ่าย", on_click=sort_by_time, use_container_width=True,
               help="เรียงจากรูปเก่าไปใหม่ ตามเวลาของไฟล์รูป (เหมือนลำดับในแกลเลอรี)")
+    sort_mode = st.toggle("โหมดจัดลำดับหน้า — กดค้างที่แถวแล้วลากขึ้น/ลง", key="sort_mode")
+
+if pages and sort_mode:
+    items = [{"id": p["id"], "thumb": thumb_b64(view(p)["jpeg"]), "text": p["text"].strip()[:60]} for p in pages]
+    res = page_sorter(items=items, key="sorter", default=None)
+    if res and res.get("v") != ss.get("last_sort_v"):
+        ss.last_sort_v = res.get("v")
+        pos = {pid: k for k, pid in enumerate(res.get("order", []))}
+        S["pages"].sort(key=lambda p: pos.get(p["id"], len(pos) + p["id"]))
+        st.rerun()
+    st.caption("ลากเสร็จแล้วปิดโหมดจัดลำดับ เพื่อกลับไปแก้คำอธิบาย หมุนรูป หรือลบหน้า")
+elif pages:
     for i, p in enumerate(pages):
         pid = p["id"]
         if f"t_{pid}" not in ss:

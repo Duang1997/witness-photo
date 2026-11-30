@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600&display=swap');
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: 'Sarabun', sans-serif; background: transparent; color: var(--ink, #141414);
+         -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  ul { list-style: none; margin: 0; padding: 0 2px 0 0; max-height: 560px; overflow-y: auto; overscroll-behavior: contain; }
+  li { display: flex; align-items: center; gap: 10px; padding: 6px 10px; margin-bottom: 6px;
+       border: 1px solid var(--line, #d0ccc5); border-radius: 10px; background: var(--card, #fff); touch-action: pan-y; }
+  li img { width: 42px; height: 56px; object-fit: cover; border-radius: 4px; flex: none; background: #ddd; pointer-events: none; }
+  .no { font-weight: 600; font-size: 16px; min-width: 64px; }
+  .tx { font-size: 14px; opacity: .75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+  .grip { font-size: 22px; opacity: .45; padding: 0 4px; flex: none; }
+  .ghost { opacity: .35; }
+  .chosen { box-shadow: 0 6px 18px rgba(0,0,0,.25); border-color: #c8371e; }
+  .drag { transform: scale(1.02); }
+</style>
+</head>
+<body>
+<ul id="list"></ul>
+<script src="Sortable.min.js"></script>
+<script>
+const send = (type, data) => window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type }, data), "*");
+// รายการยาวจะเลื่อนภายในกรอบ (สูงไม่เกิน 560px) เพื่อให้ลากข้ามหลายหน้าได้โดยรายการเลื่อนตามเอง
+const height = () => send("streamlit:setFrameHeight", { height: Math.min(list.scrollHeight, 560) + 6 });
+const list = document.getElementById("list");
+let sig = "", dragging = false;
+
+function render(items) {
+  list.innerHTML = "";
+  items.forEach((it, i) => {
+    const li = document.createElement("li");
+    li.dataset.id = it.id;
+    const img = document.createElement("img"); img.src = "data:image/jpeg;base64," + it.thumb; img.alt = "";
+    const no = document.createElement("span"); no.className = "no"; no.textContent = "หน้า " + (i + 1);
+    const tx = document.createElement("span"); tx.className = "tx"; tx.textContent = it.text || "";
+    const grip = document.createElement("span"); grip.className = "grip"; grip.textContent = "≡";
+    li.append(img, no, tx, grip);
+    list.appendChild(li);
+  });
+  height();
+}
+
+function renumber() {
+  [...list.children].forEach((li, i) => { li.querySelector(".no").textContent = "หน้า " + (i + 1); });
+}
+
+Sortable.create(list, {
+  animation: 160,
+  delay: 300, delayOnTouchOnly: true,     // มือถือ: กดค้างประมาณ 0.3 วินาทีแล้วลาก
+  touchStartThreshold: 6,
+  forceFallback: true, fallbackTolerance: 4, fallbackOnBody: true,
+  scroll: true, bubbleScroll: true, scrollSensitivity: 90, scrollSpeed: 12,
+  ghostClass: "ghost", chosenClass: "chosen", dragClass: "drag",
+  onChoose: () => { dragging = true; if (navigator.vibrate) navigator.vibrate(30); },
+  onUnchoose: () => { dragging = false; },
+  onSort: renumber,
+  onEnd: () => {
+    dragging = false;
+    const order = [...list.children].map(li => +li.dataset.id);
+    send("streamlit:setComponentValue", { value: { order, v: Date.now() }, dataType: "json" });
+  },
+});
+
+window.addEventListener("message", e => {
+  if (!e.data || e.data.type !== "streamlit:render") return;
+  const t = e.data.theme || {};
+  if (t.textColor) document.body.style.setProperty("--ink", t.textColor);
+  if (t.secondaryBackgroundColor) document.body.style.setProperty("--card", t.secondaryBackgroundColor);
+  if (t.base === "dark") document.body.style.setProperty("--line", "#444");
+  const items = (e.data.args && e.data.args.items) || [];
+  const s = JSON.stringify(items.map(i => [i.id, i.text, i.thumb.length]));
+  if (s !== sig && !dragging) { sig = s; render(items); }
+});
+send("streamlit:componentReady", { apiVersion: 1 });
+height();
+</script>
+</body>
+</html>
