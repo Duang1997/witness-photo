@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Sarabun:wght@600&display=swap');
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: 'Sarabun', sans-serif; background: transparent; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  label.btn { position: relative; display: flex; align-items: center; justify-content: center; gap: 8px;
+    min-height: 56px; border-radius: 10px; font-size: 17px; font-weight: 600; cursor: pointer;
+    border: 2px solid #141414; background: #fff; color: #141414; text-align: center; padding: 6px 10px; }
+  label.btn.main { background: #141414; color: #fff; }
+  label.btn input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+  label.btn.busy { opacity: .5; pointer-events: none; }
+  svg { width: 22px; height: 22px; flex: none; }
+  #st { font-size: 14px; color: #5d5952; margin-top: 8px; min-height: 20px; }
+  #st.err { color: #b42318; }
+</style>
+</head>
+<body>
+<div class="row">
+  <label class="btn main" id="bCam"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>ถ่ายรูป
+    <input id="cam" type="file" accept="image/*" capture="environment"></label>
+  <label class="btn" id="bLib"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m3 16 5-5 4 4 3-3 6 6"/></svg>เลือกหลายรูป
+    <input id="lib" type="file" accept="image/*" multiple></label>
+</div>
+<div id="st"></div>
+<script>
+// โปรโตคอล Streamlit component แบบไม่ต้อง build
+const send = (type, data) => window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type }, data), "*");
+let args = { save: true, max_side: 2000 };
+window.addEventListener("message", e => {
+  if (e.data && e.data.type === "streamlit:render") { args = Object.assign(args, e.data.args || {}); height(); }
+});
+const height = () => send("streamlit:setFrameHeight", { height: document.body.scrollHeight + 4 });
+send("streamlit:componentReady", { apiVersion: 1 });
+height();
+
+const st = document.getElementById("st");
+const say = (t, err) => { st.textContent = t; st.className = err ? "err" : ""; height(); };
+const pad = n => String(n).padStart(2, "0");
+const stamp = () => { const d = new Date(); return `${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`; };
+
+// ย่อรูปบนมือถือก่อนส่ง (เร็วขึ้นมาก) — เบราว์เซอร์หมุนรูปตาม EXIF ให้แล้ว
+function shrink(file) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const m = args.max_side || 2000, s = Math.min(1, m / Math.max(img.naturalWidth, img.naturalHeight));
+      const w = Math.round(img.naturalWidth * s), h = Math.round(img.naturalHeight * s);
+      const c = document.createElement("canvas"); c.width = w; c.height = h;
+      const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, w, h); g.drawImage(img, 0, 0, w, h);
+      URL.revokeObjectURL(url);
+      res({ b64: c.toDataURL("image/jpeg", 0.85).split(",")[1], w, h });
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error("เปิดรูปไม่ได้: " + file.name)); };
+    img.src = url;
+  });
+}
+
+function saveOriginal(file, name) {
+  const url = URL.createObjectURL(file), a = document.createElement("a");
+  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+async function handle(input, fromCamera) {
+  const files = [...input.files];  // เรียงตามลำดับที่เลือก
+  input.value = "";
+  if (!files.length) { say("ไม่ได้รับรูปจากหน้าเลือกรูป ลองกดใหม่ หรือเลือกผ่านแอป รูปภาพ / ไฟล์ของฉัน", true); return; }
+  document.querySelectorAll("label.btn").forEach(b => b.classList.add("busy"));
+  const items = [], ts = stamp();
+  try {
+    for (let i = 0; i < files.length; i++) {
+      say(`กำลังเตรียมรูป ${i + 1}/${files.length}…`);
+      const f = files[i];
+      if (fromCamera && args.save) saveOriginal(f, `ภาพประกอบ_${ts}_${i + 1}.jpg`);
+      try {
+        const r = await shrink(f);
+        items.push({ name: f.name, taken: f.lastModified || null, ...r });
+      } catch (e) { say(e.message, true); }
+    }
+    if (items.length) {
+      say(`กำลังส่ง ${items.length} รูป…`);
+      send("streamlit:setComponentValue", { value: { batch: ts + "_" + Math.random().toString(36).slice(2, 8), items }, dataType: "json" });
+      say(`เพิ่มแล้ว ${items.length} รูป` + (fromCamera && args.save ? " · บันทึกต้นฉบับลงเครื่อง (Download) แล้ว" : ""));
+    }
+  } finally {
+    document.querySelectorAll("label.btn").forEach(b => b.classList.remove("busy"));
+  }
+}
+document.getElementById("cam").addEventListener("change", e => handle(e.target, true));
+document.getElementById("lib").addEventListener("change", e => handle(e.target, false));
+</script>
+</body>
+</html>
