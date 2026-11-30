@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600&display=swap');
+  :root { --ink: #141414; --card: #fff; --line: #d0ccc5; --mute: #6b665f; --acc: #c8371e; --field: #f4f2ee; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: 'Sarabun', sans-serif; color: var(--ink); background: transparent; }
+  .hint { font-size: 14px; color: var(--mute); margin: 0 0 8px; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li.card { display: grid; grid-template-columns: 30px 108px minmax(0, 1fr); gap: 10px; align-items: start;
+    padding: 10px; margin-bottom: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--card);
+    touch-action: pan-y; }
+  .grip { align-self: stretch; display: flex; align-items: center; justify-content: center; font-size: 24px;
+    color: var(--mute); border-radius: 8px; background: var(--field); cursor: grab;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .ph { width: 108px; height: 108px; display: flex; align-items: center; justify-content: center; overflow: hidden;
+    border-radius: 6px; background: var(--field); -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .ph img { max-width: 108px; max-height: 108px; transition: transform .15s; pointer-events: none; }
+  .no { font-weight: 600; font-size: 16px; margin-bottom: 4px; }
+  textarea { width: 100%; min-height: 64px; resize: vertical; font: 16px/1.4 'Sarabun', sans-serif; color: var(--ink);
+    background: var(--field); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+  textarea:focus { outline: 2px solid var(--acc); outline-offset: 1px; }
+  .warn { font-size: 13px; color: var(--acc); min-height: 0; }
+  .tools { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  button { min-height: 40px; min-width: 44px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--card); color: var(--ink); font: 600 15px 'Sarabun', sans-serif; cursor: pointer; }
+  button.del { color: var(--acc); border-color: var(--acc); margin-left: auto; }
+  button.del.sure { background: var(--acc); color: #fff; }
+  .ghost { opacity: .3; }
+  .chosen { border-color: var(--acc); box-shadow: 0 8px 22px rgba(0,0,0,.25); }
+  @media (max-width: 420px) { li.card { grid-template-columns: 26px 84px minmax(0,1fr); } .ph, .ph img { width: 84px; height: 84px; max-width: 84px; max-height: 84px; } }
+</style>
+</head>
+<body>
+<p class="hint" id="hint"></p>
+<ul id="list"></ul>
+<script src="Sortable.min.js"></script>
+<script>
+const send = (type, data) => window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type }, data), "*");
+const list = document.getElementById("list");
+const height = () => send("streamlit:setFrameHeight", { height: document.body.scrollHeight + 6 });
+new ResizeObserver(height).observe(document.body);
+
+let pages = [];          // [{id, thumb, text, rot, flip}] ในลำดับปัจจุบัน
+let deleted = [];
+let serverSig = "", dragging = false, timer = null;
+
+const sigOf = arr => JSON.stringify(arr.map(p => [p.id, p.rot, p.flip]));
+
+// ส่งสถานะทั้งหมดกลับไปที่แอป (หน่วงไว้เล็กน้อยระหว่างพิมพ์)
+function commit(delay) {
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    send("streamlit:setComponentValue", { dataType: "json", value: {
+      v: Date.now() + Math.random(),
+      order: pages.map(p => p.id),
+      pages: Object.fromEntries(pages.map(p => [p.id, { text: p.text, rot: p.rot, flip: p.flip }])),
+      deleted,
+    }});
+    serverSig = sigOf(pages);
+  }, delay || 0);
+}
+
+function lines(t) {
+  t = (t || "").trim();
+  return t ? t.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 95)), 0) : 0;
+}
+
+function imgTransform(p) {
+  return `rotate(${p.rot}deg)` + (p.flip ? " scaleX(-1)" : "");
+}
+
+function card(p) {
+  const li = document.createElement("li"); li.className = "card"; li.dataset.id = p.id;
+  li.innerHTML = `<div class="grip" title="กดค้างแล้วลาก">≡</div>
+    <div class="ph"><img alt=""></div>
+    <div><div class="no"></div>
+      <textarea placeholder="อธิบาย (เว้นว่าง = เส้นประให้เขียนมือ)"></textarea>
+      <div class="warn"></div>
+      <div class="tools">
+        <button data-a="l" title="หมุนซ้าย">⟲</button><button data-a="r" title="หมุนขวา">⟳</button>
+        <button data-a="f" title="กลับด้านซ้าย-ขวา">⇋</button><button data-a="x" class="del">ลบ</button>
+      </div></div>`;
+  const img = li.querySelector("img"); img.src = "data:image/jpeg;base64," + p.thumb; img.style.transform = imgTransform(p);
+  const ta = li.querySelector("textarea"); ta.value = p.text || "";
+  const warn = li.querySelector(".warn");
+  const showWarn = () => { const n = lines(ta.value); warn.textContent = n > 6 ? `ยาวประมาณ ${n} บรรทัด อาจล้นทับช่องลงชื่อ (แนะนำไม่เกิน 6)` : ""; };
+  showWarn();
+  ta.addEventListener("input", () => { p.text = ta.value; showWarn(); commit(900); });
+  ta.addEventListener("blur", () => commit(0));
+  li.querySelector(".tools").addEventListener("click", e => {
+    const b = e.target.closest("button"); if (!b) return;
+    const a = b.dataset.a;
+    if (a === "l") p.rot = (p.rot + 270) % 360;
+    if (a === "r") p.rot = (p.rot + 90) % 360;
+    if (a === "f") { p.flip = !p.flip; p.rot = (360 - p.rot) % 360; }
+    if (a === "x") {
+      if (!b.classList.contains("sure")) {
+        b.classList.add("sure"); b.textContent = "แตะอีกครั้ง";
+        setTimeout(() => { if (b.isConnected) { b.classList.remove("sure"); b.textContent = "ลบ"; } }, 3000);
+        return;
+      }
+      pages = pages.filter(x => x.id !== p.id); deleted.push(p.id); li.remove(); renumber(); commit(0); return;
+    }
+    img.style.transform = imgTransform(p);
+    commit(0);
+  });
+  return li;
+}
+
+function renumber() {
+  [...list.children].forEach((li, i) => li.querySelector(".no").textContent = "หน้า " + (i + 1));
+  document.getElementById("hint").textContent = pages.length
+    ? `${pages.length} หน้า · กดค้างที่ ≡ หรือที่รูป แล้วลากขึ้น-ลงเพื่อย้ายหน้า` : "";
+  height();
+}
+
+function renderAll() {
+  list.innerHTML = "";
+  pages.forEach(p => list.appendChild(card(p)));
+  renumber();
+}
+
+Sortable.create(list, {
+  handle: ".grip, .ph",
+  animation: 160,
+  delay: 250, delayOnTouchOnly: true,   // มือถือ: กดค้างเล็กน้อยแล้วลาก / ปัดเฉย ๆ = เลื่อนหน้าจอ
+  forceFallback: true, fallbackTolerance: 4, fallbackOnBody: true,
+  ghostClass: "ghost", chosenClass: "chosen",
+  scroll: true, bubbleScroll: true, scrollSensitivity: 90, scrollSpeed: 14,
+  onChoose: () => { dragging = true; if (navigator.vibrate) navigator.vibrate(25); },
+  onUnchoose: () => { dragging = false; },
+  onSort: renumber,
+  onEnd: () => {
+    dragging = false;
+    const byId = Object.fromEntries(pages.map(p => [p.id, p]));
+    pages = [...list.children].map(li => byId[+li.dataset.id]).filter(Boolean);
+    renumber(); commit(0);
+  },
+});
+
+window.addEventListener("message", e => {
+  if (!e.data || e.data.type !== "streamlit:render") return;
+  const t = e.data.theme || {};
+  if (t.textColor) document.documentElement.style.setProperty("--ink", t.textColor);
+  if (t.backgroundColor) document.documentElement.style.setProperty("--card", t.backgroundColor);
+  if (t.secondaryBackgroundColor) document.documentElement.style.setProperty("--field", t.secondaryBackgroundColor);
+  if (t.base === "dark") { document.documentElement.style.setProperty("--line", "#3d3d42"); document.documentElement.style.setProperty("--mute", "#a7a39c"); }
+  const items = (e.data.args && e.data.args.items) || [];
+  const sig = sigOf(items);
+  if (dragging || sig === serverSig) return;   // สถานะเดียวกับที่เราส่งไป — ไม่ต้องวาดใหม่ (ไม่ขัดจังหวะการพิมพ์)
+  serverSig = sig;
+  const local = Object.fromEntries(pages.map(p => [p.id, p]));
+  const focused = document.activeElement && document.activeElement.closest && document.activeElement.closest("li");
+  const focusId = focused ? +focused.dataset.id : null;
+  pages = items.map(it => ({ ...it, text: (focusId === it.id && local[it.id]) ? local[it.id].text : it.text }));
+  deleted = deleted.filter(id => items.some(it => it.id === id));
+  renderAll();
+  if (focusId) { const ta = list.querySelector(`li[data-id="${focusId}"] textarea`); if (ta) { ta.focus(); ta.selectionStart = ta.selectionEnd = ta.value.length; } }
+});
+send("streamlit:componentReady", { apiVersion: 1 });
+height();
+</script>
+</body>
+</html>
