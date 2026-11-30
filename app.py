@@ -2,10 +2,10 @@
 
 - ข้อมูลชุดที่ทำอยู่ถูกเก็บชั่วคราวในหน่วยความจำของเซิร์ฟเวอร์ (ไม่เขียนลงดิสก์) ผูกกับรหัสใน URL (?s=...)
   รีเฟรชหน้าแล้วข้อมูลไม่หาย และถูกลบเองเมื่อไม่ได้ใช้งานเกิน SESSION_TTL
-- รูปที่เพิ่งถ่ายจะถูกบันทึกลงเครื่อง (โฟลเดอร์ Download) ทีละรูปโดยอัตโนมัติ
+- ปุ่มถ่ายรูป/เลือกหลายรูปเป็นคอมโพเนนต์ของแอปเอง (โฟลเดอร์ picker/) ย่อรูปบนมือถือก่อนส่ง เรียงตามลำดับที่เลือก
+  และบันทึกต้นฉบับของรูปที่ถ่ายใหม่ลงเครื่องได้ทันทีโดยไม่ต้องส่งกลับจากเซิร์ฟเวอร์
 """
 import base64
-import json
 import re
 import secrets
 import time
@@ -27,9 +27,16 @@ if not TEMPLATE.exists():
 
 TH_TZ = timezone(timedelta(hours=7))
 SESSION_TTL = 3 * 3600      # เก็บข้อมูลชุดงานไว้ 3 ชั่วโมงหลังใช้งานครั้งล่าสุด
-FRESH_MINUTES = 10          # รูปที่ถ่ายภายใน 10 นาที ถือว่า "เพิ่งถ่าย"
 MAX_LINES = 6               # ช่องอธิบายในแบบฟอร์มจุได้ประมาณ 6 บรรทัด
-SAVE_MODES = ["เฉพาะรูปที่เพิ่งถ่าย", "ทุกรูปที่เพิ่ม", "ไม่บันทึก"]
+def html_iframe(code: str):
+    """ฝังสคริปต์เล็ก ๆ (st.iframe ในเวอร์ชันใหม่ / components.html ในเวอร์ชันเก่า)"""
+    if hasattr(st, "iframe"):
+        st.iframe(code, height=1)
+    else:
+        components.html(code, height=0)
+
+
+photo_picker = components.declare_component("photo_picker", path=str(HERE / "picker"))
 
 st.set_page_config(page_title="ภาพประกอบคำให้การ", page_icon="📷", layout="centered")
 st.markdown("""
@@ -69,20 +76,6 @@ def get_session() -> dict:
 S = get_session()
 ss = st.session_state
 ss.setdefault("up_n", 0)
-ss.setdefault("pending_saves", [])
-
-
-def taken_recently(raw: bytes) -> bool:
-    """ดูเวลาถ่ายจาก EXIF — ไม่มีข้อมูลเวลา (เช่น ภาพแคปหน้าจอ) ถือว่าไม่ใช่รูปที่เพิ่งถ่าย"""
-    try:
-        exif = Image.open(BytesIO(raw)).getexif()
-        dt = exif.get_ifd(0x8769).get(36867) or exif.get(306)
-        if not dt:
-            return False
-        shot = datetime.strptime(str(dt).strip()[:19], "%Y:%m:%d %H:%M:%S").replace(tzinfo=TH_TZ)
-        return abs(datetime.now(TH_TZ) - shot) <= timedelta(minutes=FRESH_MINUTES)
-    except Exception:
-        return False
 
 
 @st.cache_data(show_spinner=False, max_entries=100)
@@ -145,6 +138,16 @@ def flip(pid: int):
             p["rot"] = (-p.get("rot", 0)) % 360
 
 
+def sort_by_time():
+    S["pages"].sort(key=lambda p: (p.get("taken") is None, p.get("taken") or 0, p["id"]))
+
+
+def add_page(jpeg: bytes, w: int, h: int, taken=None):
+    pid = S["next_id"]
+    S["next_id"] += 1
+    S["pages"].append({"id": pid, "jpeg": jpeg, "w": w, "h": h, "text": "", "rot": 0, "flip": False, "taken": taken})
+
+
 def save_text(pid: int):
     for p in S["pages"]:
         if p["id"] == pid:
@@ -177,79 +180,35 @@ S["place"], S["date"] = place, rec_date
 day, rest = thai_date(rec_date)
 c2.caption(f"จะแสดงในไฟล์เป็น: {day} {rest}")
 
-save_mode = st.radio("บันทึกรูปลงเครื่องอัตโนมัติ", SAVE_MODES, horizontal=True, key="save_mode",
-                     help="รูปจะถูกบันทึกลงโฟลเดอร์ Download ของมือถือทีละรูป (ไฟล์ต้นฉบับความละเอียดเต็ม)")
+save_new = st.toggle("บันทึกรูปที่ถ่ายใหม่ลงเครื่องอัตโนมัติ", value=True, key="save_new",
+                     help="ไฟล์ต้นฉบับความละเอียดเต็มจะถูกบันทึกลงโฟลเดอร์ Download ของมือถือทันทีที่ถ่าย")
 
-files = st.file_uploader(
-    "ถ่ายรูป / เลือกรูป (บนมือถือกดแล้วเลือก “กล้อง” ได้)",
-    type=["jpg", "jpeg", "png", "webp"],  # ชนิดภาพมาตรฐาน — Android จะเปิดตัวเลือกรูปที่เลือกได้หลายรูป
-    accept_multiple_files=True,
-    key=f"up_{ss.up_n}",
-)
-
-# รับเฉพาะรูปที่ยังไม่เคยรับ — ไม่ล้างช่องอัปโหลดระหว่างทาง
-# (มือถือส่งรูปขึ้นทีละรูป ถ้าล้างช่องตอนรูปแรกเสร็จ รูปที่เหลือจะหายไป)
-files = [f for f in (files or []) if getattr(f, "file_id", f"{f.name}-{f.size}") not in S["seen"]]
-if files:
-    stamp = datetime.now(TH_TZ).strftime("%Y%m%d_%H%M%S")
-    bar = st.progress(0.0, text=f"กำลังเตรียมรูป 0/{len(files)}")
-    for k, f in enumerate(files):
-        bar.progress(k / len(files), text=f"กำลังเตรียมรูป {k + 1}/{len(files)}")
-        S["seen"].add(getattr(f, "file_id", f"{f.name}-{f.size}"))
-        raw = f.getvalue()
+# ปุ่มถ่ายรูป / เลือกหลายรูป (ย่อรูปบนมือถือแล้วส่งมาทีเดียว เรียงตามลำดับที่เลือก)
+picked = photo_picker(save=save_new, max_side=2000, key="picker", default=None)
+if picked and picked.get("batch") and picked["batch"] not in S["seen"]:
+    S["seen"].add(picked["batch"])
+    for it in picked.get("items", []):
         try:
-            jpeg, w, h = _prep(raw)
+            jpeg, w, h = _prep(base64.b64decode(it["b64"]))
+            add_page(jpeg, w, h, it.get("taken"))
+        except Exception as e:
+            st.error(f"เปิดรูป {it.get('name', '')} ไม่ได้: {e}")
+
+# วิธีสำรอง: ช่องอัปโหลดของ Streamlit
+with st.expander("วิธีสำรอง: อัปโหลดไฟล์รูป"):
+    files = st.file_uploader("เลือกไฟล์รูป", type=["jpg", "jpeg", "png", "webp"],
+                             accept_multiple_files=True, key=f"up_{ss.up_n}")
+    files = [f for f in (files or []) if getattr(f, "file_id", f"{f.name}-{f.size}") not in S["seen"]]
+    for f in files:
+        S["seen"].add(getattr(f, "file_id", f"{f.name}-{f.size}"))
+        try:
+            add_page(*_prep(f.getvalue()))
         except Exception as e:
             st.error(f"เปิดรูป {f.name} ไม่ได้: {e}")
-            continue
-        pid = S["next_id"]
-        S["next_id"] += 1
-        S["pages"].append({"id": pid, "jpeg": jpeg, "w": w, "h": h, "text": "", "rot": 0, "flip": False})
-        if save_mode == SAVE_MODES[1] or (save_mode == SAVE_MODES[0] and taken_recently(raw)):
-            ext = Path(f.name).suffix.lower() or ".jpg"
-            ss.pending_saves.append({
-                "name": f"ภาพประกอบ_{stamp}_{k + 1}{ext}",
-                "mime": f.type or "image/jpeg",
-                "b64": base64.b64encode(raw).decode(),
-            })
-        del raw
-    bar.empty()
-
-# บันทึกรูปลงเครื่องทีละรูป — ส่งทีละไม่เกิน ~12MB ต่อรอบ เพื่อไม่ให้ค้างเมื่อเลือกหลายรูป
-SAVE_CHUNK = 12 * 1024 * 1024
-
-
-@st.fragment(run_every=2 if ss.pending_saves else None)
-def saver():
-    q = ss.pending_saves
-    if not q:
-        return
-    batch, size = [], 0
-    while q and (not batch or size + len(q[0]["b64"]) <= SAVE_CHUNK):
-        it = q.pop(0)
-        batch.append(it)
-        size += len(it["b64"])
-    items = json.dumps(batch).replace("<", "\\u003c")
-    components.html(f"""<script>
-const items = {items};
-items.forEach((it, i) => setTimeout(() => {{
-  const bin = atob(it.b64), u = new Uint8Array(bin.length);
-  for (let j = 0; j < bin.length; j++) u[j] = bin.charCodeAt(j);
-  const url = URL.createObjectURL(new Blob([u], {{type: it.mime}}));
-  const a = document.createElement('a'); a.href = url; a.download = it.name;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
-}}, i * 600));
-</script>""", height=0)
-    left = len(q)
-    st.caption(f"บันทึกรูปลงเครื่อง {len(batch)} รูป" + (f" · เหลืออีก {left} รูป" if left else " · ครบแล้ว"))
-
-
-saver()
 
 # เตือนก่อนออกจากหน้าเมื่อมีงานค้าง (ทำงานได้ในเบราว์เซอร์ส่วนใหญ่)
 has_data = "true" if S["pages"] else "false"
-components.html(f"""<script>
+html_iframe(f"""<script>
 try {{
   const w = window.top;
   if (!w.__ppfGuard) {{
@@ -258,11 +217,14 @@ try {{
   }}
   w.__ppfHasData = {has_data};
 }} catch (e) {{}}
-</script>""", height=0)
+</script>""")
 
 pages = S["pages"]
 if pages:
-    st.subheader(f"หน้าในไฟล์ ({len(pages)} หน้า)")
+    h1, h2 = st.columns([3, 2])
+    h1.subheader(f"หน้าในไฟล์ ({len(pages)} หน้า)")
+    h2.button("เรียงตามเวลาถ่าย", on_click=sort_by_time, use_container_width=True,
+              help="เรียงจากรูปเก่าไปใหม่ ตามเวลาของไฟล์รูป (เหมือนลำดับในแกลเลอรี)")
     for i, p in enumerate(pages):
         pid = p["id"]
         if f"t_{pid}" not in ss:
