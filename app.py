@@ -76,9 +76,9 @@ def _prep(raw: bytes):
 @st.cache_data(show_spinner=False, max_entries=500)
 def thumb_b64(jpeg: bytes) -> str:
     im = Image.open(BytesIO(jpeg))
-    im.thumbnail((240, 240))
+    im.thumbnail((420, 420))
     out = BytesIO()
-    im.convert("RGB").save(out, "JPEG", quality=70)
+    im.convert("RGB").save(out, "JPEG", quality=68)
     return base64.b64encode(out.getvalue()).decode()
 
 
@@ -94,6 +94,16 @@ def oriented(jpeg: bytes, rot: int, flip: bool):
     out = BytesIO()
     im.save(out, "JPEG", quality=90)
     return out.getvalue(), im.width, im.height
+
+
+@st.cache_data(show_spinner=False, max_entries=60)
+def big_b64(jpeg: bytes, rot: int, flip: bool) -> str:
+    """รูปสำหรับดูขยาย (หมุนแล้ว ด้านยาวไม่เกิน 1600px)"""
+    im = Image.open(BytesIO(oriented(jpeg, rot, flip)[0]))
+    im.thumbnail((1600, 1600))
+    out = BytesIO()
+    im.convert("RGB").save(out, "JPEG", quality=85)
+    return base64.b64encode(out.getvalue()).decode()
 
 
 def add_page(jpeg: bytes, w: int, h: int, taken=None):
@@ -133,11 +143,8 @@ S["place"], S["date"] = place, rec_date
 day, rest = thai_date(rec_date)
 c2.caption(f"ในไฟล์จะเป็น: {day} {rest}")
 
-save_new = st.toggle("บันทึกรูปที่ถ่ายใหม่ลงเครื่องด้วย", value=True, key="save_new",
-                     help="ไฟล์ต้นฉบับความละเอียดเต็มจะถูกบันทึกลงโฟลเดอร์ Download ทันทีที่ถ่าย")
-
 # ปุ่มถ่ายรูป / เลือกหลายรูป
-picked = photo_picker(save=save_new, max_side=2000, key="picker", default=None)
+picked = photo_picker(max_side=2000, key="picker", default=None)
 if picked and picked.get("batch") and picked["batch"] not in S["seen"]:
     S["seen"].add(picked["batch"])
     for it in picked.get("items", []):
@@ -165,6 +172,15 @@ if ed and ed.get("v") != ss.get("last_ed_v"):
     kept.sort(key=lambda p: pos.get(p["id"], len(pos) + p["id"]))  # หน้าที่เพิ่งเพิ่มต่อท้าย
     S["pages"] = kept
 
+# ขอดูภาพขยาย — ส่งรูปละเอียดไปครั้งเดียวต่อคำขอ
+zoom_arg = None
+z = (ed or {}).get("zoom")
+if z and z.get("t") != ss.get("zoom_sent_t"):
+    zp = next((p for p in S["pages"] if p["id"] == z.get("id")), None)
+    if zp:
+        ss.zoom_sent_t = z.get("t")
+        zoom_arg = {"id": zp["id"], "t": z["t"], "b64": big_b64(zp["jpeg"], zp.get("rot", 0), zp.get("flip", False))}
+
 pages = S["pages"]
 if pages:
     h1, h2 = st.columns([3, 2], vertical_alignment="center")
@@ -174,7 +190,7 @@ if pages:
     page_editor(
         items=[{"id": p["id"], "thumb": thumb_b64(p["jpeg"]), "text": p["text"],
                 "rot": p.get("rot", 0), "flip": p.get("flip", False)} for p in pages],
-        key="editor", default=None,
+        zoom=zoom_arg, key="editor", default=None,
     )
 else:
     st.info("ยังไม่มีรูป — กด “ถ่ายรูป” หรือ “เลือกหลายรูป” ด้านบน")

@@ -9,15 +9,15 @@
   body { margin: 0; font-family: 'Sarabun', sans-serif; color: var(--ink); background: transparent; }
   .hint { font-size: 14px; color: var(--mute); margin: 0 0 8px; }
   ul { list-style: none; margin: 0; padding: 0; }
-  li.card { display: grid; grid-template-columns: 30px 108px minmax(0, 1fr); gap: 10px; align-items: start;
+  li.card { display: grid; grid-template-columns: 28px minmax(0, 46%) minmax(0, 1fr); gap: 10px; align-items: start;
     padding: 10px; margin-bottom: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--card);
     touch-action: pan-y; }
   .grip { align-self: stretch; display: flex; align-items: center; justify-content: center; font-size: 24px;
     color: var(--mute); border-radius: 8px; background: var(--field); cursor: grab;
     -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-  .ph { width: 108px; height: 108px; display: flex; align-items: center; justify-content: center; overflow: hidden;
-    border-radius: 6px; background: var(--field); -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-  .ph img { max-width: 108px; max-height: 108px; transition: transform .15s; pointer-events: none; }
+  .ph { width: 100%; height: 230px; display: flex; align-items: center; justify-content: center; overflow: hidden;
+    border-radius: 8px; background: var(--field); -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .ph img { max-width: 100%; max-height: 100%; transition: transform .15s; pointer-events: none; }
   .no { font-weight: 600; font-size: 16px; margin-bottom: 4px; }
   textarea { width: 100%; min-height: 64px; resize: vertical; font: 16px/1.4 'Sarabun', sans-serif; color: var(--ink);
     background: var(--field); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
@@ -30,12 +30,32 @@
   button.del.sure { background: var(--acc); color: #fff; }
   .ghost { opacity: .3; }
   .chosen { border-color: var(--acc); box-shadow: 0 8px 22px rgba(0,0,0,.25); }
-  @media (max-width: 420px) { li.card { grid-template-columns: 26px 84px minmax(0,1fr); } .ph, .ph img { width: 84px; height: 84px; max-width: 84px; max-height: 84px; } }
+  .ph { cursor: zoom-in; position: relative; }
+  .ph::after { content: "⤢"; position: absolute; right: 3px; bottom: 2px; font-size: 13px; color: #fff;
+    background: rgba(0,0,0,.55); border-radius: 4px; padding: 0 4px; }
+  #ov { position: absolute; left: 0; right: 0; z-index: 50; background: #0d0d0d; color: #fff;
+    display: none; flex-direction: column; border-radius: 10px; overflow: hidden; }
+  #ov.on { display: flex; }
+  .ovbar { display: flex; align-items: center; gap: 6px; padding: 8px; flex: none; }
+  .ovbar span { flex: 1; text-align: center; font-weight: 600; }
+  .ovbar button { background: #2a2a2a; color: #fff; border-color: #444; min-width: 48px; }
+  .ovimg { flex: 1; min-height: 0; overflow: auto; display: flex; align-items: center; justify-content: center; }
+  .ovimg img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .ovimg.big { display: block; }
+  .ovimg.big img { max-width: none; max-height: none; width: 200%; }
+  .ovtx { flex: none; padding: 6px 10px 10px; font-size: 14px; color: #ddd; white-space: pre-wrap; max-height: 25%; overflow: auto; }
+  @media (max-width: 420px) { li.card { grid-template-columns: 24px minmax(0, 48%) minmax(0, 1fr); gap: 8px; padding: 8px; } .ph { height: 210px; } }
 </style>
 </head>
 <body>
 <p class="hint" id="hint"></p>
 <ul id="list"></ul>
+<div id="ov">
+  <div class="ovbar"><button id="ovPrev" type="button">‹</button><span id="ovNo"></span><button id="ovNext" type="button">›</button>
+    <button id="ovSave" type="button">💾</button><button id="ovClose" type="button">✕</button></div>
+  <div class="ovimg" id="ovBox"><img id="ovImg" alt=""></div>
+  <div class="ovtx" id="ovTx"></div>
+</div>
 <script src="Sortable.min.js"></script>
 <script>
 const send = (type, data) => window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type }, data), "*");
@@ -46,6 +66,7 @@ new ResizeObserver(height).observe(document.body);
 let pages = [];          // [{id, thumb, text, rot, flip}] ในลำดับปัจจุบัน
 let deleted = [];
 let serverSig = "", dragging = false, timer = null;
+let zoomReq = null, zoomShownT = null, zoomId = null, zoomB64 = null;
 
 const sigOf = arr => JSON.stringify(arr.map(p => [p.id, p.rot, p.flip]));
 
@@ -58,6 +79,7 @@ function commit(delay) {
       order: pages.map(p => p.id),
       pages: Object.fromEntries(pages.map(p => [p.id, { text: p.text, rot: p.rot, flip: p.flip }])),
       deleted,
+      zoom: zoomReq,
     }});
     serverSig = sigOf(pages);
   }, delay || 0);
@@ -77,13 +99,23 @@ function card(p) {
   li.innerHTML = `<div class="grip" title="กดค้างแล้วลาก">≡</div>
     <div class="ph"><img alt=""></div>
     <div><div class="no"></div>
-      <textarea placeholder="อธิบาย (เว้นว่าง = เส้นประให้เขียนมือ)"></textarea>
+      <textarea placeholder="พิมพ์คำอธิบาย"></textarea>
       <div class="warn"></div>
       <div class="tools">
         <button data-a="l" title="หมุนซ้าย">⟲</button><button data-a="r" title="หมุนขวา">⟳</button>
         <button data-a="f" title="กลับด้านซ้าย-ขวา">⇋</button><button data-a="x" class="del">ลบ</button>
       </div></div>`;
-  const img = li.querySelector("img"); img.src = "data:image/jpeg;base64," + p.thumb; img.style.transform = imgTransform(p);
+  const img = li.querySelector("img"); img.src = "data:image/jpeg;base64," + p.thumb;
+  const ph = li.querySelector(".ph");
+  const orient = () => {
+    img.style.transform = imgTransform(p);
+    // หมุน 90°/270° แล้วด้านกว้าง-สูงสลับกัน — ปรับขนาดให้ยังพอดีกรอบ
+    const side = p.rot % 180 !== 0;
+    img.style.maxWidth = side ? ph.clientHeight + "px" : "100%";
+    img.style.maxHeight = side ? ph.clientWidth + "px" : "100%";
+  };
+  requestAnimationFrame(orient);
+  li.querySelector(".ph").addEventListener("click", () => { if (!dragging) openZoom(p.id); });
   const ta = li.querySelector("textarea"); ta.value = p.text || "";
   const warn = li.querySelector(".warn");
   const showWarn = () => { const n = lines(ta.value); warn.textContent = n > 6 ? `ยาวประมาณ ${n} บรรทัด อาจล้นทับช่องลงชื่อ (แนะนำไม่เกิน 6)` : ""; };
@@ -104,7 +136,7 @@ function card(p) {
       }
       pages = pages.filter(x => x.id !== p.id); deleted.push(p.id); li.remove(); renumber(); commit(0); return;
     }
-    img.style.transform = imgTransform(p);
+    orient();
     commit(0);
   });
   return li;
@@ -122,6 +154,68 @@ function renderAll() {
   pages.forEach(p => list.appendChild(card(p)));
   renumber();
 }
+
+// ---------- ดูภาพขยาย ----------
+const ov = document.getElementById("ov"), ovImg = document.getElementById("ovImg"), ovBox = document.getElementById("ovBox");
+function placeOverlay() {
+  // วางกรอบภาพขยายให้อยู่ตรงส่วนของหน้าจอที่ผู้ใช้กำลังมองอยู่
+  let top = 0, h = 640;
+  try {
+    const r = window.frameElement.getBoundingClientRect(), ph = window.parent.innerHeight;
+    const HEADER = 64;   // แถบหัวของ Streamlit ที่บังด้านบนจอ
+    const visTop = Math.max(r.top, HEADER);
+    top = visTop - r.top + 4;
+    h = Math.max(320, ph - visTop - 12);
+  } catch (e) {}
+  const need = top + h + 8;
+  if (document.body.scrollHeight < need) send("streamlit:setFrameHeight", { height: need });
+  ov.style.top = top + "px"; ov.style.height = h + "px";
+}
+function openZoom(id) {
+  const i = pages.findIndex(p => p.id === id); if (i < 0) return;
+  const p = pages[i];
+  zoomId = id; zoomB64 = null;
+  ovBox.classList.remove("big");
+  ovImg.src = "data:image/jpeg;base64," + p.thumb;          // แสดงรูปเล็กก่อน ระหว่างรอรูปละเอียด
+  ovImg.style.transform = imgTransform(p);
+  document.getElementById("ovNo").textContent = `หน้า ${i + 1} / ${pages.length}`;
+  document.getElementById("ovTx").textContent = p.text ? "อธิบาย " + p.text : "";
+  document.getElementById("ovPrev").disabled = i === 0;
+  document.getElementById("ovNext").disabled = i === pages.length - 1;
+  ov.classList.add("on"); placeOverlay();
+  zoomReq = { id, t: Date.now() };
+  commit(0);
+}
+function showZoom(z) {
+  if (!z || z.t === zoomShownT || z.id !== zoomId || !ov.classList.contains("on")) return;
+  zoomShownT = z.t; zoomB64 = z.b64;
+  ovImg.style.transform = "";                               // รูปละเอียดหมุนมาจากเซิร์ฟเวอร์แล้ว
+  ovImg.src = "data:image/jpeg;base64," + z.b64;
+}
+function step(d) {
+  const i = pages.findIndex(p => p.id === zoomId) + d;
+  if (i >= 0 && i < pages.length) openZoom(pages[i].id);
+}
+document.getElementById("ovPrev").onclick = () => step(-1);
+document.getElementById("ovNext").onclick = () => step(1);
+document.getElementById("ovClose").onclick = () => { ov.classList.remove("on"); zoomId = null; height(); };
+ovImg.addEventListener("click", () => ovBox.classList.toggle("big"));   // แตะรูปเพื่อซูม 2 เท่า / แตะอีกครั้งเพื่อย่อ
+document.getElementById("ovSave").onclick = () => {
+  if (!zoomB64) return;
+  const i = pages.findIndex(p => p.id === zoomId);
+  const bin = atob(zoomB64), u = new Uint8Array(bin.length);
+  for (let j = 0; j < bin.length; j++) u[j] = bin.charCodeAt(j);
+  const url = URL.createObjectURL(new Blob([u], { type: "image/jpeg" }));
+  const a = document.createElement("a"); a.href = url; a.download = `ภาพประกอบ_หน้า${i + 1}.jpg`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+};
+let sx = null;
+ovBox.addEventListener("touchstart", e => { sx = e.touches.length === 1 && !ovBox.classList.contains("big") ? e.touches[0].clientX : null; }, { passive: true });
+ovBox.addEventListener("touchend", e => {
+  if (sx === null) return; const dx = e.changedTouches[0].clientX - sx; sx = null;
+  if (Math.abs(dx) > 60) step(dx < 0 ? 1 : -1);             // ปัดซ้าย/ขวาเพื่อเปลี่ยนหน้า
+});
 
 Sortable.create(list, {
   handle: ".grip, .ph",
@@ -148,6 +242,7 @@ window.addEventListener("message", e => {
   if (t.backgroundColor) document.documentElement.style.setProperty("--card", t.backgroundColor);
   if (t.secondaryBackgroundColor) document.documentElement.style.setProperty("--field", t.secondaryBackgroundColor);
   if (t.base === "dark") { document.documentElement.style.setProperty("--line", "#3d3d42"); document.documentElement.style.setProperty("--mute", "#a7a39c"); }
+  showZoom(e.data.args && e.data.args.zoom);
   const items = (e.data.args && e.data.args.items) || [];
   const sig = sigOf(items);
   if (dragging || sig === serverSig) return;   // สถานะเดียวกับที่เราส่งไป — ไม่ต้องวาดใหม่ (ไม่ขัดจังหวะการพิมพ์)

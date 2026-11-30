@@ -15,6 +15,9 @@
   label.btn.busy { opacity: .5; pointer-events: none; }
   svg { width: 22px; height: 22px; flex: none; }
   #st { font-size: 14px; color: #5d5952; margin-top: 8px; min-height: 20px; }
+  #save { display: none; width: 100%; margin-top: 8px; min-height: 48px; border-radius: 10px; border: 2px solid #c8371e;
+    background: #fff; color: #c8371e; font: 600 16px 'Sarabun', sans-serif; cursor: pointer; }
+  #save.on { display: block; }
   #st.err { color: #b42318; }
 </style>
 </head>
@@ -25,11 +28,13 @@
   <label class="btn" id="bLib"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m3 16 5-5 4 4 3-3 6 6"/></svg>เลือกหลายรูป
     <input id="lib" type="file" accept="image/*" multiple></label>
 </div>
+<button id="save" type="button"></button>
 <div id="st"></div>
 <script>
 // โปรโตคอล Streamlit component แบบไม่ต้อง build
 const send = (type, data) => window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type }, data), "*");
-let args = { save: true, max_side: 2000 };
+let args = { max_side: 2000 };
+const shots = [];   // รูปที่ถ่ายจากปุ่มกล้องในรอบนี้ (ยังไม่ได้บันทึกลงเครื่อง) — เก็บในมือถือเท่านั้น
 window.addEventListener("message", e => {
   if (e.data && e.data.type === "streamlit:render") { args = Object.assign(args, e.data.args || {}); height(); }
 });
@@ -75,7 +80,7 @@ async function handle(input, fromCamera) {
     for (let i = 0; i < files.length; i++) {
       say(`กำลังเตรียมรูป ${i + 1}/${files.length}…`);
       const f = files[i];
-      if (fromCamera && args.save) saveOriginal(f, `ภาพประกอบ_${ts}_${i + 1}.jpg`);
+      if (fromCamera) shots.push({ file: f, name: `ภาพประกอบ_${ts}_${i + 1}.jpg` });
       try {
         const r = await shrink(f);
         items.push({ name: f.name, taken: f.lastModified || null, ...r });
@@ -84,12 +89,26 @@ async function handle(input, fromCamera) {
     if (items.length) {
       say(`กำลังส่ง ${items.length} รูป…`);
       send("streamlit:setComponentValue", { value: { batch: ts + "_" + Math.random().toString(36).slice(2, 8), items }, dataType: "json" });
-      say(`เพิ่มแล้ว ${items.length} รูป` + (fromCamera && args.save ? " · บันทึกต้นฉบับลงเครื่อง (Download) แล้ว" : ""));
+      say(`เพิ่มแล้ว ${items.length} รูป`);
+      updateSave();
     }
   } finally {
     document.querySelectorAll("label.btn").forEach(b => b.classList.remove("busy"));
   }
 }
+// ปุ่มบันทึกรูปที่ถ่ายลงเครื่อง — ต้องให้ผู้ใช้กดเอง Chrome บนมือถือจึงยอมบันทึกไฟล์
+const saveBtn = document.getElementById("save");
+function updateSave() {
+  saveBtn.classList.toggle("on", shots.length > 0);
+  saveBtn.textContent = `💾 บันทึกรูปที่ถ่าย (${shots.length} รูป) ลงเครื่อง`;
+  height();
+}
+saveBtn.addEventListener("click", () => {
+  const batch = shots.splice(0);
+  batch.forEach((s, i) => setTimeout(() => saveOriginal(s.file, s.name), i * 500));
+  say(`บันทึก ${batch.length} รูปลงโฟลเดอร์ Download แล้ว` + (batch.length > 1 ? " (ถ้า Chrome ถามเรื่องดาวน์โหลดหลายไฟล์ ให้กดอนุญาต)" : ""));
+  updateSave();
+});
 document.getElementById("cam").addEventListener("change", e => handle(e.target, true));
 document.getElementById("lib").addEventListener("change", e => handle(e.target, false));
 </script>
