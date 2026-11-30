@@ -61,6 +61,7 @@ def get_session() -> dict:
         tok = secrets.token_urlsafe(18)
         st.query_params["s"] = tok
     s = store.setdefault(tok, {"t": now, "pages": [], "next_id": 1, "place": "", "date": None, "fname": ""})
+    s.setdefault("seen", set())   # file_id ของรูปที่รับเข้าชุดงานแล้ว
     s["t"] = now
     return s
 
@@ -155,6 +156,8 @@ def clear_all():
         ss.pop(f"t_{p['id']}", None)
     S["pages"] = []
     S["fname"] = ""
+    S["seen"].clear()
+    ss.up_n += 1  # ล้างรายการในช่องอัปโหลด
     ss.pop("fname", None)
 
 
@@ -179,17 +182,20 @@ save_mode = st.radio("บันทึกรูปลงเครื่องอ�
 
 files = st.file_uploader(
     "ถ่ายรูป / เลือกรูป (บนมือถือกดแล้วเลือก “กล้อง” ได้)",
-    type=["jpg", "jpeg", "png", "webp", "heic"],
+    type=["jpg", "jpeg", "png", "webp"],  # ชนิดภาพมาตรฐาน — Android จะเปิดตัวเลือกรูปที่เลือกได้หลายรูป
     accept_multiple_files=True,
     key=f"up_{ss.up_n}",
 )
 
-# รับรูปใหม่เข้าชุดงาน แล้วล้างช่องอัปโหลด
+# รับเฉพาะรูปที่ยังไม่เคยรับ — ไม่ล้างช่องอัปโหลดระหว่างทาง
+# (มือถือส่งรูปขึ้นทีละรูป ถ้าล้างช่องตอนรูปแรกเสร็จ รูปที่เหลือจะหายไป)
+files = [f for f in (files or []) if getattr(f, "file_id", f"{f.name}-{f.size}") not in S["seen"]]
 if files:
     stamp = datetime.now(TH_TZ).strftime("%Y%m%d_%H%M%S")
     bar = st.progress(0.0, text=f"กำลังเตรียมรูป 0/{len(files)}")
     for k, f in enumerate(files):
         bar.progress(k / len(files), text=f"กำลังเตรียมรูป {k + 1}/{len(files)}")
+        S["seen"].add(getattr(f, "file_id", f"{f.name}-{f.size}"))
         raw = f.getvalue()
         try:
             jpeg, w, h = _prep(raw)
@@ -207,9 +213,7 @@ if files:
                 "b64": base64.b64encode(raw).decode(),
             })
         del raw
-    bar.progress(1.0, text="เสร็จแล้ว")
-    ss.up_n += 1
-    st.rerun()
+    bar.empty()
 
 # บันทึกรูปลงเครื่องทีละรูป — ส่งทีละไม่เกิน ~12MB ต่อรอบ เพื่อไม่ให้ค้างเมื่อเลือกหลายรูป
 SAVE_CHUNK = 12 * 1024 * 1024
