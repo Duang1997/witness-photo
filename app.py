@@ -72,16 +72,16 @@ ss.setdefault("pending_saves", [])
 
 
 def taken_recently(raw: bytes) -> bool:
-    """ดูเวลาถ่ายจาก EXIF — ถ้าไม่มีข้อมูลเวลา ถือว่าเพิ่งถ่าย"""
+    """ดูเวลาถ่ายจาก EXIF — ไม่มีข้อมูลเวลา (เช่น ภาพแคปหน้าจอ) ถือว่าไม่ใช่รูปที่เพิ่งถ่าย"""
     try:
         exif = Image.open(BytesIO(raw)).getexif()
         dt = exif.get_ifd(0x8769).get(36867) or exif.get(306)
         if not dt:
-            return True
+            return False
         shot = datetime.strptime(str(dt).strip()[:19], "%Y:%m:%d %H:%M:%S").replace(tzinfo=TH_TZ)
         return abs(datetime.now(TH_TZ) - shot) <= timedelta(minutes=FRESH_MINUTES)
     except Exception:
-        return True
+        return False
 
 
 @st.cache_data(show_spinner=False, max_entries=100)
@@ -187,7 +187,9 @@ files = st.file_uploader(
 # รับรูปใหม่เข้าชุดงาน แล้วล้างช่องอัปโหลด
 if files:
     stamp = datetime.now(TH_TZ).strftime("%Y%m%d_%H%M%S")
+    bar = st.progress(0.0, text=f"กำลังเตรียมรูป 0/{len(files)}")
     for k, f in enumerate(files):
+        bar.progress(k / len(files), text=f"กำลังเตรียมรูป {k + 1}/{len(files)}")
         raw = f.getvalue()
         try:
             jpeg, w, h = _prep(raw)
@@ -204,14 +206,26 @@ if files:
                 "mime": f.type or "image/jpeg",
                 "b64": base64.b64encode(raw).decode(),
             })
+        del raw
+    bar.progress(1.0, text="เสร็จแล้ว")
     ss.up_n += 1
     st.rerun()
 
-# บันทึกรูปลงเครื่องทีละรูป (ทำครั้งเดียวต่อรูป)
-if ss.pending_saves:
-    items = json.dumps(ss.pending_saves).replace("<", "\\u003c")
-    n = len(ss.pending_saves)
-    ss.pending_saves = []
+# บันทึกรูปลงเครื่องทีละรูป — ส่งทีละไม่เกิน ~12MB ต่อรอบ เพื่อไม่ให้ค้างเมื่อเลือกหลายรูป
+SAVE_CHUNK = 12 * 1024 * 1024
+
+
+@st.fragment(run_every=2 if ss.pending_saves else None)
+def saver():
+    q = ss.pending_saves
+    if not q:
+        return
+    batch, size = [], 0
+    while q and (not batch or size + len(q[0]["b64"]) <= SAVE_CHUNK):
+        it = q.pop(0)
+        batch.append(it)
+        size += len(it["b64"])
+    items = json.dumps(batch).replace("<", "\\u003c")
     components.html(f"""<script>
 const items = {items};
 items.forEach((it, i) => setTimeout(() => {{
@@ -221,9 +235,13 @@ items.forEach((it, i) => setTimeout(() => {{
   const a = document.createElement('a'); a.href = url; a.download = it.name;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
-}}, i * 800));
+}}, i * 600));
 </script>""", height=0)
-    st.toast(f"กำลังบันทึกรูป {n} รูปลงเครื่อง (โฟลเดอร์ Download)")
+    left = len(q)
+    st.caption(f"บันทึกรูปลงเครื่อง {len(batch)} รูป" + (f" · เหลืออีก {left} รูป" if left else " · ครบแล้ว"))
+
+
+saver()
 
 # เตือนก่อนออกจากหน้าเมื่อมีงานค้าง (ทำงานได้ในเบราว์เซอร์ส่วนใหญ่)
 has_data = "true" if S["pages"] else "false"
